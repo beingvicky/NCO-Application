@@ -25,7 +25,7 @@
         <a class="navlink" href="{{ url_for('set_lang', lang='hi') }}">हिंदी</a>
       </div>
       <button id="darkToggle" class="darkbtn">🌙</button>
-      {% if session.get('email') or session.get('admin_id') %}
+      {% if session.get('username') or session.get('admin_id') %}
         <a class="navlink" href="{{ url_for('logout') }}">{{ LANGS.get(lang).get('sign_out') }}</a>
       {% endif %}
     </div>

@@ -3,16 +3,16 @@
 <div class="center-box">
   <h2>{{ LANGS.get(lang).get('user_login') }}</h2>
   <form method="post">
-    <label>{{ LANGS.get(lang).get('name') or LANGS.get(lang).get('name_label') }}</label>
-    <input type="text" name="name" placeholder="Your Name" required>
+    <label>{{ LANGS.get(lang).get('username') }}</label>
+    <input type="text" name="username" placeholder="Username" required>
 
-    <label>{{ LANGS.get(lang).get('age') }}</label>
+    <label>{{ LANGS.get(lang).get('label_age') }}</label>
     <input type="number" name="age" placeholder="18" min="1" required>
 
-    <label>{{ LANGS.get(lang).get('email') }}</label>
-    <input type="email" name="email" placeholder="example@gmail.com" required>
+    <label>{{ LANGS.get(lang).get('password') }}</label>
+    <input type="password" name="password" placeholder="Password" required>
 
-    <button type="submit" class="btn primary">{{ LANGS.get(lang).get('sendotp') }}</button>
+    <button type="submit" class="btn primary">{{ LANGS.get(lang).get('login') }}</button>
   </form>
 </div>
 {% endblock %}

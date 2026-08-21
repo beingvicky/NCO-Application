@@ -41,6 +41,9 @@ LANGS = {
         "lang_name": "English",
         "welcome": "Welcome",
         "search": "Search Occupations",
+        "username": "Username",
+        "password": "",
+        "login": "Login",
         "email": "Enter your Email",
         "label_name": "Enter your Name",
         "label_age": "Enter your Age",
@@ -62,6 +65,9 @@ LANGS = {
         "lang_name": "हिंदी",
         "welcome": "स्वागत है",
         "search": "व्यवसाय खोजें",
+        "username": "उपयोगकर्ता नाम",
+        "password": "",
+        "login": "लॉगिन",
         "email": "अपना ईमेल दर्ज करें",
         "label_name": "अपना नाम दर्ज करें",
         "label_age": "अपनी आयु दर्ज करें",
@@ -160,12 +166,12 @@ def set_lang(lang):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        email = request.form.get("email", "").strip()
-        name = request.form.get("name", "").strip()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "").strip()
         age  = request.form.get("age", "").strip()
 
-        if not email or not name or not age:
-            flash("Name, Age and Email are required!", "danger")
+        if not username or not password or not age:
+            flash("Username, password and age are required!", "danger")
             return redirect(url_for("login"))
 
         try:
@@ -174,23 +180,11 @@ def login():
             flash("Age must be a number.", "danger")
             return redirect(url_for("login"))
 
-        session["user_name"] = name
+        session["user_name"] = username
         session["user_age"]  = age
-        session["email"]     = email
-
-        otp = str(random.randint(100000, 999999))
-        session["otp"] = otp
-
-        try:
-            msg = Message("Your OTP Code", sender=app.config["MAIL_USERNAME"], recipients=[email])
-            msg.body = f"Your OTP is {otp}"
-            mail.send(msg)
-            flash("OTP sent to your email!", "info")
-        except Exception as e:
-            flash(f"Failed to send OTP: {e}", "danger")
-            return redirect(url_for("login"))
-
-        return redirect(url_for("verify"))
+        session["username"]  = username
+        flash("Logged in successfully!", "success")
+        return redirect(url_for("search"))
 
     return render_template("login_user.html")
 
@@ -261,7 +255,7 @@ def select(row_idx):
     row = df.iloc[row_idx]
     selected_data = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "email": session.get("email", "anonymous"),
+        "email": session.get("username", "anonymous"),
         "name": session.get("user_name", ""),
         "age": session.get("user_age", ""),
         "code": row["Code"],
@@ -299,6 +293,7 @@ def admin_dashboard():
             "timestamp": r.get("timestamp", ""),
             "email": r.get("email", ""),
             "name": r.get("name", ""),
+            "username": r.get("name", "") or r.get("email", ""),
             "age": r.get("age", ""),
             "code": r.get("code", ""),
             "job_title": r.get("job_title", "")

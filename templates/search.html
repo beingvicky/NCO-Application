@@ -18,7 +18,7 @@
       <h3>{{ LANGS.get(lang).get('results') }}</h3>
       {% for r in results %}
         <div class="card">
-          <div><strong>{{ r.code }}</strong> — {{ r.job_title }} <span class="muted">(Score: {{ r.score }})</span></div>
+          <div><strong>{{ r.code }}</strong> &mdash; {{ r.job_title }} <span class="muted">(Score: {{ r.score }})</span></div>
           <form method="post" action="{{ url_for('select', row_idx=r.row_idx) }}">
             <button type="submit" class="btn success">Select</button>
           </form>

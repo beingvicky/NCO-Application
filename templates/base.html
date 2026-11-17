@@ -22,9 +22,9 @@
     <div class="lang-dark">
       <div class="lang">
         <a class="navlink" href="{{ url_for('set_lang', lang='en') }}">EN</a> |
-        <a class="navlink" href="{{ url_for('set_lang', lang='hi') }}">हिंदी</a>
+        <a class="navlink" href="{{ url_for('set_lang', lang='hi') }}">हिन्दी</a>
       </div>
-      <button id="darkToggle" class="darkbtn">🌙</button>
+      <button id="darkToggle" class="darkbtn" type="button" aria-label="Toggle color theme">🌙</button>
       {% if session.get('username') or session.get('admin_id') %}
         <a class="navlink" href="{{ url_for('logout') }}">{{ LANGS.get(lang).get('sign_out') }}</a>
       {% endif %}

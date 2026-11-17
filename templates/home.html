@@ -4,12 +4,8 @@
   <h2>Welcome to NCO Portal</h2>
   <p>Please select an option:</p>
   <div style="margin-top:20px;">
-    <a href="{{ url_for('login') }}">
-      <button class="btn primary">{{ LANGS.get(lang).get('user_login') }}</button>
-    </a>
-    <a href="{{ url_for('login_admin') }}">
-      <button class="btn success">{{ LANGS.get(lang).get('admin_login') }}</button>
-    </a>
+    <a class="btn primary" href="{{ url_for('login') }}">{{ LANGS.get(lang).get('user_login') }}</a>
+    <a class="btn success" href="{{ url_for('login_admin') }}">{{ LANGS.get(lang).get('admin_login') }}</a>
   </div>
 </div>
 {% endblock %}

@@ -1,13 +1,24 @@
-import smtplib, ssl
+import os
+import smtplib
+import ssl
+from pathlib import Path
 
-sender = "yourgmail@gmail.com"
-password = ""  # your 16-char app password
+from dotenv import load_dotenv
+
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
+username = os.getenv("MAIL_USERNAME")
+password = os.getenv("MAIL_PASSWORD")
+
+if not username or not password:
+    raise SystemExit("Set MAIL_USERNAME and MAIL_PASSWORD in .env before running this script.")
 
 try:
-    server = smtplib.SMTP("smtp.gmail.com", 587)
-    server.starttls(context=ssl.create_default_context())
-    server.login(sender, password)
-    print("✅ Login successful")
-    server.quit()
-except Exception as e:
-    print("❌ Error:", e)
+    with smtplib.SMTP(os.getenv("MAIL_SERVER", "smtp.gmail.com"), 587, timeout=15) as server:
+        server.ehlo()
+        server.starttls(context=ssl.create_default_context())
+        server.ehlo()
+        server.login(username, password)
+    print("SMTP authentication succeeded.")
+except (OSError, smtplib.SMTPException) as exc:
+    raise SystemExit(f"SMTP connection failed: {exc}") from exc

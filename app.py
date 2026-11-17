@@ -1,37 +1,41 @@
-import os
 import ast
 import csv
-import random
+import hmac
+import json
+import os
+import re
+import secrets
+from collections import Counter
 from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
 
-import torch
 import pandas as pd
 from flask import (
     Flask, render_template, request, redirect,
     url_for, session, flash
 )
-from flask_mail import Mail, Message
-from sentence_transformers import SentenceTransformer, util
 from dotenv import load_dotenv
-from googletrans import Translator   # <--- NEW
+
+try:
+    import torch
+    from sentence_transformers import SentenceTransformer, util
+except Exception:
+    torch = None
+    SentenceTransformer = None
+    util = None
 
 # -------------------------
 # Environment
 # -------------------------
 load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent
 
 app = Flask(__name__)
-app.secret_key = os.getenv("SECRET_KEY", "")
-
-# -------------------------
-# Mail Configuration
-# -------------------------
-app.config["MAIL_SERVER"]   = os.getenv("MAIL_SERVER", "smtp.gmail.com")
-app.config["MAIL_PORT"]     = int(os.getenv("MAIL_PORT", 587))
-app.config["MAIL_USE_TLS"]  = os.getenv("MAIL_USE_TLS", "True") == "True"
-app.config["MAIL_USERNAME"] = os.getenv("MAIL_USERNAME")
-app.config["MAIL_PASSWORD"] = os.getenv("MAIL_PASSWORD")
-mail = Mail(app)
+app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "false").casefold() == "true"
 
 # -------------------------
 # Language dictionary
@@ -65,7 +69,7 @@ LANGS = {
         "lang_name": "हिंदी",
         "welcome": "स्वागत है",
         "search": "व्यवसाय खोजें",
-        "username": "उपयोगकर्ता नाम",
+        "username": "उपयोगकर्ता का नाम",
         "password": "",
         "login": "लॉगिन",
         "email": "अपना ईमेल दर्ज करें",
@@ -92,32 +96,66 @@ def inject_langs():
     return dict(LANGS=LANGS, lang=session.get("lang", "en"))
 
 # -------------------------
-# Admins
-# -------------------------
-ADMINS = {}
+# Admin accounts are configured as JSON in ADMIN_CREDENTIALS. Example:
+# {"admin-id":{"password":"","display":"Administrator"}}
+try:
+    ADMINS = json.loads(os.getenv("ADMIN_CREDENTIALS", "{}"))
+except json.JSONDecodeError as exc:
+    raise RuntimeError("ADMIN_CREDENTIALS must be valid JSON") from exc
+if not isinstance(ADMINS, dict):
+    raise RuntimeError("ADMIN_CREDENTIALS must be a JSON object")
 
 # -------------------------
 # Load Occupations Dataset
 # -------------------------
-df = pd.read_csv("occupations_clean.csv")
-if "embeddings" not in df.columns:
-    raise RuntimeError("occupations_clean.csv must include an 'embeddings' column")
+DATA_PATH = Path(os.getenv("OCCUPATIONS_CSV", BASE_DIR / "occupations_clean.csv"))
+if not DATA_PATH.is_absolute():
+    DATA_PATH = BASE_DIR / DATA_PATH
+if not DATA_PATH.is_file():
+    raise RuntimeError(f"Occupation dataset not found: {DATA_PATH}")
 
-df["embeddings"] = df["embeddings"].apply(
-    lambda x: torch.tensor(ast.literal_eval(x), dtype=torch.float32)
+required_columns = {"Code", "Job Title"}
+semantic_dependencies_available = torch is not None and SentenceTransformer is not None
+df = pd.read_csv(
+    DATA_PATH,
+    usecols=lambda column: column in required_columns or (
+        semantic_dependencies_available and column == "embeddings"
+    ),
 )
-EMB_MATRIX = torch.stack(df["embeddings"].tolist())
+missing_columns = required_columns.difference(df.columns)
+if missing_columns:
+    raise RuntimeError(
+        f"{DATA_PATH.name} is missing required columns: {', '.join(sorted(missing_columns))}"
+    )
+df = df.dropna(subset=["Job Title"]).reset_index(drop=True)
+df["Job Title"] = df["Job Title"].astype(str).str.strip()
+df = df[df["Job Title"] != ""].reset_index(drop=True)
 
-# -------------------------
-# Load Model + Translator
-# -------------------------
-model = SentenceTransformer("all-MiniLM-L6-v2")
-translator = Translator()   # <--- NEW
+def _load_embeddings():
+    if torch is None or "embeddings" not in df.columns:
+        return None
+    try:
+        vectors = [torch.tensor(ast.literal_eval(value), dtype=torch.float32)
+                   for value in df["embeddings"]]
+        if not vectors or len({vector.numel() for vector in vectors}) != 1:
+            return None
+        matrix = torch.stack(vectors)
+        if not torch.isfinite(matrix).all():
+            return None
+        return matrix
+    except (ValueError, SyntaxError, TypeError, RuntimeError):
+        return None
+
+EMB_MATRIX = _load_embeddings()
+_model = None
+_semantic_model_failed = False
 
 # -------------------------
 # Helpers
 # -------------------------
-SUBMIT_FILE = "resubmission.csv"
+SUBMIT_FILE = Path(os.getenv("SUBMISSIONS_CSV", BASE_DIR / "resubmission.csv"))
+if not SUBMIT_FILE.is_absolute():
+    SUBMIT_FILE = BASE_DIR / SUBMIT_FILE
 SUBMIT_COLUMNS = ["timestamp", "email", "name", "age", "code", "job_title"]
 
 def clamp_int(value, default=5, lo=1, hi=50):
@@ -128,6 +166,7 @@ def clamp_int(value, default=5, lo=1, hi=50):
     return max(lo, min(hi, v))
 
 def ensure_submit_file():
+    SUBMIT_FILE.parent.mkdir(parents=True, exist_ok=True)
     if not os.path.exists(SUBMIT_FILE):
         with open(SUBMIT_FILE, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=SUBMIT_COLUMNS, quoting=csv.QUOTE_ALL)
@@ -150,6 +189,44 @@ def append_submission(row_dict):
         writer = csv.DictWriter(f, fieldnames=SUBMIT_COLUMNS, quoting=csv.QUOTE_ALL)
         writer.writerow(record)
 
+def _tokens(text):
+    return re.findall(r"\w+", str(text).casefold(), flags=re.UNICODE)
+
+def _keyword_search(query, top_k):
+    query_tokens = Counter(_tokens(query))
+    if not query_tokens:
+        return []
+    scored = []
+    query_text = " ".join(query_tokens)
+    for idx, title in enumerate(df["Job Title"]):
+        title_tokens = Counter(_tokens(title))
+        overlap = sum(min(count, title_tokens[token]) for token, count in query_tokens.items())
+        if overlap:
+            score = overlap / (sum(query_tokens.values()) * max(1, sum(title_tokens.values())) ** 0.5)
+            if query_text in title.casefold():
+                score += 1.0
+            scored.append((score, idx))
+    scored.sort(key=lambda result: (-result[0], result[1]))
+    return [(score, idx) for score, idx in scored[:top_k]]
+
+def _search_occupations(query, top_k):
+    global _model, _semantic_model_failed
+    if (EMB_MATRIX is not None and SentenceTransformer is not None
+            and not _semantic_model_failed):
+        try:
+            if _model is None:
+                _model = SentenceTransformer("all-MiniLM-L6-v2")
+            query_embedding = _model.encode(query, convert_to_tensor=True)
+            if query_embedding.dtype != torch.float32:
+                query_embedding = query_embedding.to(torch.float32)
+            scores = util.cos_sim(query_embedding, EMB_MATRIX)[0]
+            values, indices = torch.topk(scores, k=min(top_k, scores.shape[0]))
+            return [(float(score.item()), int(index.item())) for score, index in zip(values, indices)]
+        except Exception:
+            app.logger.exception("Semantic search failed; using keyword search")
+            _semantic_model_failed = True
+    return _keyword_search(query, top_k)
+
 # -------------------------
 # Routes
 # -------------------------
@@ -161,44 +238,41 @@ def home():
 def set_lang(lang):
     if lang in LANGS:
         session["lang"] = lang
-    return redirect(request.referrer or url_for("home"))
+    referrer = request.referrer
+    if referrer and urlparse(referrer).netloc == request.host:
+        return redirect(referrer)
+    return redirect(url_for("home"))
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
-        password = request.form.get("password", "").strip()
         age  = request.form.get("age", "").strip()
 
-        if not username or not password or not age:
-            flash("Username, password and age are required!", "danger")
+        if not username or not age:
+            flash("Name and age are required.", "danger")
             return redirect(url_for("login"))
 
         try:
-            _ = int(age)
-        except ValueError:
-            flash("Age must be a number.", "danger")
+            age_value = int(age)
+        except (TypeError, ValueError):
+            flash("Age must be a whole number.", "danger")
             return redirect(url_for("login"))
 
+        if not 1 <= age_value <= 120 or len(username) > 100:
+            flash("Enter a valid age and a name under 100 characters.", "danger")
+            return redirect(url_for("login"))
+
+        language = session.get("lang", "en")
+        session.clear()
+        session["lang"] = language
         session["user_name"] = username
-        session["user_age"]  = age
+        session["user_age"]  = str(age_value)
         session["username"]  = username
-        flash("Logged in successfully!", "success")
+        flash("You can now save occupation selections.", "success")
         return redirect(url_for("search"))
 
     return render_template("login_user.html")
-
-@app.route("/verify", methods=["GET", "POST"])
-def verify():
-    if request.method == "POST":
-        otp_entered = request.form.get("otp", "").strip()
-        if otp_entered == session.get("otp"):
-            flash("OTP Verified Successfully!", "success")
-            return redirect(url_for("search"))
-        else:
-            flash("Invalid OTP. Please try again.", "danger")
-            return redirect(url_for("verify"))
-    return render_template("verify.html")
 
 @app.route("/search", methods=["GET", "POST"])
 def search():
@@ -207,47 +281,25 @@ def search():
     top_k = 5
 
     if request.method == "POST":
-        query = request.form.get("query", "").strip()
+        query = request.form.get("query", "").strip()[:256]
         top_k = clamp_int(request.form.get("top_k", 5), default=5, lo=1, hi=50)
-
         if query:
-            # --- Step 1: Try detect Hindi or Hinglish and translate ---
-            try:
-                detected_lang = translator.detect(query).lang
-                if detected_lang == "hi" or detected_lang == "mr":
-                    query_translated = translator.translate(query, src="hi", dest="en").text
-                    flash(f"Translated '{query}' → '{query_translated}'", "info")
-                    query = query_translated
-                else:
-                    # Hinglish handling (like "darji")
-                    query_translated = translator.translate(query, dest="en").text
-                    if query_translated.lower() != query.lower():
-                        flash(f"Interpreted '{query}' → '{query_translated}'", "info")
-                        query = query_translated
-            except Exception as e:
-                print("Translation error:", e)
-
-            # --- Step 2: Encode & Semantic Search ---
-            q_emb = model.encode(query, convert_to_tensor=True)
-            if q_emb.dtype != torch.float32:
-                q_emb = q_emb.to(torch.float32)
-
-            scores = util.cos_sim(q_emb, EMB_MATRIX)[0]
-            top_vals, top_idxs = torch.topk(scores, k=min(top_k, scores.shape[0]))
-            for s, idx in zip(top_vals, top_idxs):
-                i = int(idx.item())
-                row = df.iloc[i]
+            for score, idx in _search_occupations(query, top_k):
+                row = df.iloc[idx]
                 results.append({
-                    "row_idx": i,
+                    "row_idx": idx,
                     "code": row["Code"],
                     "job_title": row["Job Title"],
-                    "score": f"{float(s.item()):.4f}"
+                    "score": f"{score:.4f}",
                 })
 
     return render_template("search.html", query=query, results=results, top_k=top_k)
 
 @app.route("/select/<int:row_idx>", methods=["POST"])
 def select(row_idx):
+    if "user_name" not in session:
+        flash("Please enter your name before saving a selection.", "info")
+        return redirect(url_for("login"))
     if row_idx < 0 or row_idx >= len(df):
         flash("Invalid selection.", "danger")
         return redirect(url_for("search"))
@@ -255,7 +307,7 @@ def select(row_idx):
     row = df.iloc[row_idx]
     selected_data = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "email": session.get("username", "anonymous"),
+        "email": "",
         "name": session.get("user_name", ""),
         "age": session.get("user_age", ""),
         "code": row["Code"],
@@ -271,9 +323,14 @@ def login_admin():
         admin_id = request.form.get("admin_id", "").strip()
         password = request.form.get("password", "").strip()
         info = ADMINS.get(admin_id)
-        if info and info["password"] == password:
+        expected_password = str(info.get("password", "")) if isinstance(info, dict) else ""
+        if (expected_password and hmac.compare_digest(
+                expected_password.encode("utf-8"), password.encode("utf-8"))):
+            language = session.get("lang", "en")
+            session.clear()
+            session["lang"] = language
             session["admin_id"] = admin_id
-            session["admin_name"] = info["display"]
+            session["admin_name"] = info.get("display", admin_id)
             return redirect(url_for("admin_dashboard"))
         else:
             flash("Invalid admin credentials.", "danger")
@@ -332,4 +389,8 @@ def logout():
 # Run App
 # -------------------------
 if __name__ == "__main__":
-    app.run(debug=True,host="127.0.0.1", port=5000)
+    app.run(
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "5000")),
+        debug=os.getenv("FLASK_DEBUG", "false").casefold() == "true",
+    )

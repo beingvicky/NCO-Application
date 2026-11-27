@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import pandas as pd
 from flask import (
-    Flask, render_template, request, redirect,
+    Flask, abort, render_template, request, redirect,
     url_for, session, flash
 )
 from dotenv import load_dotenv
@@ -93,7 +93,19 @@ LANGS = {
 
 @app.context_processor
 def inject_langs():
-    return dict(LANGS=LANGS, lang=session.get("lang", "en"))
+    token = session.setdefault("csrf_token", secrets.token_urlsafe(32))
+    return dict(LANGS=LANGS, lang=session.get("lang", "en"), csrf_token=token)
+
+@app.before_request
+def protect_form_posts():
+    if request.method != "POST":
+        return
+    expected = session.get("csrf_token", "")
+    supplied = request.form.get("csrf_token", "")
+    if not expected or not supplied or not hmac.compare_digest(
+        str(expected).encode("utf-8"), supplied.encode("utf-8")
+    ):
+        abort(400)
 
 # -------------------------
 # Admin accounts are configured as JSON in ADMIN_CREDENTIALS. Example:
@@ -380,7 +392,7 @@ def remove(row_idx):
     flash("Record removed.", "success")
     return redirect(url_for("admin_dashboard"))
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     return redirect(url_for("home"))

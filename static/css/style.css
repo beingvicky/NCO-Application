@@ -37,6 +37,8 @@ body {
 .spacer { flex: 1; }
 .navlink { color: white; text-decoration: none; margin: 0 8px; }
 .navlink:hover { text-decoration: underline; }
+.topbar .navlink { background: none; border: 0; cursor: pointer; font: inherit; }
+.signout-form { margin: 0; }
 
 .lang-dark { display:flex; align-items:center; gap:10px; }
 .darkbtn {

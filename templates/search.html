@@ -4,6 +4,7 @@
   <h2>{{ LANGS.get(lang).get('search') }}</h2>
 
   <form method="POST" action="{{ url_for('search') }}" class="search-row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="text" id="query" name="query" value="{{ query }}" placeholder="{{ LANGS.get(lang).get('search_ph') }}">
     <button type="button" id="micStart" class="btn outline">{{ LANGS.get(lang).get('mic_start') }}</button>
     <button type="button" id="micStop" class="btn outline">{{ LANGS.get(lang).get('mic_stop') }}</button>
@@ -20,6 +21,7 @@
         <div class="card">
           <div><strong>{{ r.code }}</strong> &mdash; {{ r.job_title }} <span class="muted">(Score: {{ r.score }})</span></div>
           <form method="post" action="{{ url_for('select', row_idx=r.row_idx) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn success">Select</button>
           </form>
         </div>

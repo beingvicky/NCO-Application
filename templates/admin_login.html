@@ -3,6 +3,7 @@
 <div class="center-box">
   <h2>{{ LANGS.get(lang).get('admin_login') }}</h2>
   <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Admin ID</label>
     <input type="text" name="admin_id" placeholder="e.g. 4AD23CS083" required>
     <label>Password</label>
